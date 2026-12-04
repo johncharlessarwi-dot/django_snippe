@@ -1,5 +1,6 @@
 {% extends "admin/change_list.html" %}
 {% block content %}
+  <div class="help">Use the filters and search controls to narrow payment records.</div>
   {% block content_title %}{{ block.super }}{% endblock %}
   {% if perms.django_snippe.view_snippepayout or perms.django_snippe.change_snippepayout %}
     <div class="submit-row" aria-label="Related payment actions">
