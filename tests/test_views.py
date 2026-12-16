@@ -94,6 +94,25 @@ def test_duplicate_and_stale_payment_webhooks_do_not_repeat_or_regress(mock_sett
     assert received == [SnippePayment.Status.COMPLETED]
 
 
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_payment_signal_failure_rolls_back_transition_for_provider_retry(mock_setting, client):
+    payment = _make_payment(reference="WH-SIGNAL-ROLLBACK")
+
+    def _failing_receiver(sender, payment, **kwargs):
+        raise RuntimeError("downstream receiver unavailable")
+
+    signals.payment_completed.connect(_failing_receiver)
+    try:
+        with pytest.raises(RuntimeError, match="downstream receiver unavailable"):
+            _post(client, {"event": "payment.completed", "reference": payment.reference})
+    finally:
+        signals.payment_completed.disconnect(_failing_receiver)
+
+    payment.refresh_from_db()
+    assert payment.status == SnippePayment.Status.PENDING
+
+
 @patch("django_snippe.views.get_setting", return_value="whsec_test")
 def test_webhook_marks_payment_failed(mock_setting, client):
     payment = _make_payment(reference="WH-FAIL")
