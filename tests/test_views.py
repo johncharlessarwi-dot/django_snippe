@@ -96,6 +96,27 @@ def test_duplicate_and_stale_payment_webhooks_do_not_repeat_or_regress(mock_sett
 
 @pytest.mark.django_db(transaction=True)
 @patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_payment_expired_webhook_sets_expired_status_once(mock_setting, client):
+    payment = _make_payment(reference="WH-EXPIRED")
+    received = []
+
+    def _receiver(sender, payment, **kwargs):
+        received.append(payment.status)
+
+    signals.payment_expired.connect(_receiver)
+    try:
+        _post(client, {"event": "payment.expired", "reference": payment.reference})
+        _post(client, {"event": "payment.expired", "reference": payment.reference})
+    finally:
+        signals.payment_expired.disconnect(_receiver)
+
+    payment.refresh_from_db()
+    assert payment.status == SnippePayment.Status.EXPIRED
+    assert received == [SnippePayment.Status.EXPIRED]
+
+
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
 def test_payment_signal_failure_rolls_back_transition_for_provider_retry(mock_setting, client):
     payment = _make_payment(reference="WH-SIGNAL-ROLLBACK")
 
