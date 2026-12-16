@@ -120,6 +120,37 @@ def test_webhook_marks_payout_completed(mock_setting, client):
     assert payout.status == SnippePayout.Status.COMPLETED
 
 
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_duplicate_payout_completion_sets_timestamp_and_emits_once(mock_setting, client):
+    payout = SnippePayout.objects.create(
+        reference="PO-WH-IDEMPOTENT",
+        channel=SnippePayout.Channel.MOBILE,
+        amount=1000,
+        currency="TZS",
+        recipient_name="Jane Doe",
+        recipient_phone="0712345678",
+        status=SnippePayout.Status.PENDING,
+    )
+    received = []
+
+    def _receiver(sender, payout, **kwargs):
+        received.append(payout.reference)
+
+    signals.payout_completed.connect(_receiver)
+    try:
+        _post(client, {"event": "payout.completed", "reference": payout.reference})
+        _post(client, {"event": "payout.completed", "reference": payout.reference})
+        _post(client, {"event": "payout.failed", "reference": payout.reference})
+    finally:
+        signals.payout_completed.disconnect(_receiver)
+
+    payout.refresh_from_db()
+    assert payout.status == SnippePayout.Status.COMPLETED
+    assert payout.completed_at is not None
+    assert received == [payout.reference]
+
+
 @patch("django_snippe.views.get_setting", return_value="whsec_test")
 def test_webhook_unknown_event_is_ignored_gracefully(mock_setting, client):
     payment = _make_payment(reference="WH-UNKNOWN")
