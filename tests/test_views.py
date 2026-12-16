@@ -71,6 +71,29 @@ def test_webhook_marks_payment_completed(mock_setting, client):
     assert received["payment"].reference == payment.reference
 
 
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_duplicate_and_stale_payment_webhooks_do_not_repeat_or_regress(mock_setting, client):
+    payment = _make_payment(reference="WH-IDEMPOTENT")
+    received = []
+
+    def _receiver(sender, payment, **kwargs):
+        received.append(payment.status)
+
+    signals.payment_completed.connect(_receiver)
+    try:
+        first = _post(client, {"event": "payment.completed", "reference": payment.reference})
+        duplicate = _post(client, {"event": "payment.completed", "reference": payment.reference})
+        stale = _post(client, {"event": "payment.failed", "reference": payment.reference})
+    finally:
+        signals.payment_completed.disconnect(_receiver)
+
+    assert [first.status_code, duplicate.status_code, stale.status_code] == [200, 200, 200]
+    payment.refresh_from_db()
+    assert payment.status == SnippePayment.Status.COMPLETED
+    assert received == [SnippePayment.Status.COMPLETED]
+
+
 @patch("django_snippe.views.get_setting", return_value="whsec_test")
 def test_webhook_marks_payment_failed(mock_setting, client):
     payment = _make_payment(reference="WH-FAIL")
