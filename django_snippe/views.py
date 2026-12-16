@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 def _transition_status(model, reference, target_status, signal, signal_field, extra_updates=None):
-    """Apply a webhook status transition once and publish its signal after commit.
+    """Apply a webhook status transition once and publish its signal transactionally.
 
     Webhook providers retry deliveries. Locking the row and allowing only a
     pending-to-terminal transition prevents duplicate signals and stale events
