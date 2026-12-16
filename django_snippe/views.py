@@ -167,5 +167,3 @@ class SnippeWebhookView(View):
             SnippePayout, reference, SnippePayout.Status.FAILED,
             signals.payout_failed, "payout",
         )
-        except SnippePayout.DoesNotExist:
-            logger.error("Payout %s not found when handling failure", reference)
