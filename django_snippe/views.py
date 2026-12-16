@@ -2,7 +2,9 @@ import json
 import logging
 import re
 
+from django.db import transaction
 from django.http import HttpResponse
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
@@ -14,6 +16,41 @@ from .logging import PaymentLogger
 from .models import SnippePayment, SnippePayout
 
 logger = logging.getLogger(__name__)
+
+
+def _transition_status(model, reference, target_status, signal, signal_field, extra_updates=None):
+    """Apply a webhook status transition once and publish its signal after commit.
+
+    Webhook providers retry deliveries. Locking the row and allowing only a
+    pending-to-terminal transition prevents duplicate signals and stale events
+    from regressing a completed payment or payout.
+    """
+    try:
+        with transaction.atomic():
+            record = model.objects.select_for_update().get(reference=reference)
+            if record.status != model.Status.PENDING:
+                if record.status == target_status:
+                    logger.info("Ignoring duplicate %s webhook for %s", target_status, reference)
+                else:
+                    logger.warning(
+                        "Ignoring stale %s webhook for %s; current status is %s",
+                        target_status, reference, record.status,
+                    )
+                return False
+
+            updates = dict(extra_updates or {})
+            record.status = target_status
+            for field, value in updates.items():
+                setattr(record, field, value)
+            update_fields = ["status", "updated_at", *updates.keys()]
+            record.save(update_fields=update_fields)
+            transaction.on_commit(
+                lambda: signal.send(sender=model, **{signal_field: record})
+            )
+            return True
+    except model.DoesNotExist:
+        logger.error("%s %s not found when handling webhook", model.__name__, reference)
+        return False
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -101,52 +138,34 @@ class SnippeWebhookView(View):
         return HttpResponse(status=200)
 
     def handle_payment_completed(self, reference, data):
-        try:
-            payment = SnippePayment.objects.get(reference=reference)
-            payment.status = SnippePayment.Status.COMPLETED
-            payment.save(update_fields=["status", "updated_at"])
-            signals.payment_completed.send(sender=SnippePayment, payment=payment)
-
-            logger.info("Payment %s marked as completed", reference)
-
-        except SnippePayment.DoesNotExist:
-            logger.error("Payment %s not found when handling completion", reference)
+        _transition_status(
+            SnippePayment, reference, SnippePayment.Status.COMPLETED,
+            signals.payment_completed, "payment",
+        )
 
     def handle_payment_failed(self, reference, data):
-        try:
-            payment = SnippePayment.objects.get(reference=reference)
-            payment.status = SnippePayment.Status.FAILED
-            payment.save(update_fields=["status", "updated_at"])
-            signals.payment_failed.send(sender=SnippePayment, payment=payment)
-        except SnippePayment.DoesNotExist:
-            logger.error("Payment %s not found when handling expiration", reference)
+        _transition_status(
+            SnippePayment, reference, SnippePayment.Status.FAILED,
+            signals.payment_failed, "payment",
+        )
 
     def handle_payment_voided(self, reference, data):
-        try:
-            payment = SnippePayment.objects.get(reference=reference)
-            payment.status = SnippePayment.Status.VOIDED
-            payment.save(update_fields=["status", "updated_at"])
-            signals.payment_voided.send(sender=SnippePayment, payment=payment)
-            logger.info("Payment %s marked as voided", reference)
-        except SnippePayment.DoesNotExist:
-            logger.error("Payment %s not found when handling void", reference)
+        _transition_status(
+            SnippePayment, reference, SnippePayment.Status.VOIDED,
+            signals.payment_voided, "payment",
+        )
 
     def handle_payout_completed(self, reference, data):
-        try:
-            payout = SnippePayout.objects.get(reference=reference)
-            payout.status = SnippePayout.Status.COMPLETED
-            payout.save(update_fields=["status", "updated_at"])
-            signals.payout_completed.send(sender=SnippePayout, payout=payout)
-            logger.info("Payout %s marked as completed", reference)
-        except SnippePayout.DoesNotExist:
-            logger.error("Payout %s not found when handling completion", reference)
+        _transition_status(
+            SnippePayout, reference, SnippePayout.Status.COMPLETED,
+            signals.payout_completed, "payout",
+            extra_updates={"completed_at": timezone.now()},
+        )
 
     def handle_payout_failed(self, reference, data):
-        try:
-            payout = SnippePayout.objects.get(reference=reference)
-            payout.status = SnippePayout.Status.FAILED
-            payout.save(update_fields=["status", "updated_at"])
-            signals.payout_failed.send(sender=SnippePayout, payout=payout)
-            logger.info("Payout %s marked as failed", reference)
+        _transition_status(
+            SnippePayout, reference, SnippePayout.Status.FAILED,
+            signals.payout_failed, "payout",
+        )
         except SnippePayout.DoesNotExist:
             logger.error("Payout %s not found when handling failure", reference)
