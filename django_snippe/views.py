@@ -149,6 +149,12 @@ class SnippeWebhookView(View):
             signals.payment_failed, "payment",
         )
 
+    def handle_payment_expired(self, reference, data):
+        _transition_status(
+            SnippePayment, reference, SnippePayment.Status.EXPIRED,
+            signals.payment_expired, "payment",
+        )
+
     def handle_payment_voided(self, reference, data):
         _transition_status(
             SnippePayment, reference, SnippePayment.Status.VOIDED,
