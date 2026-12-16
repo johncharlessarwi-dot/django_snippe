@@ -44,9 +44,9 @@ def _transition_status(model, reference, target_status, signal, signal_field, ex
                 setattr(record, field, value)
             update_fields = ["status", "updated_at", *updates.keys()]
             record.save(update_fields=update_fields)
-            transaction.on_commit(
-                lambda: signal.send(sender=model, **{signal_field: record})
-            )
+            # Keep signal handlers in the same transaction: if a receiver
+            # fails, the status update rolls back and the provider can retry.
+            signal.send(sender=model, **{signal_field: record})
             return True
     except model.DoesNotExist:
         logger.error("%s %s not found when handling webhook", model.__name__, reference)
