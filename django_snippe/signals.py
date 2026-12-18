@@ -4,6 +4,7 @@ from django.dispatch import Signal
 payment_completed = Signal()  # provides: payment (SnippePayment)
 payment_failed = Signal()     # provides: payment (SnippePayment)
 payment_expired = Signal()    # provides: payment (SnippePayment)
+payment_expired = Signal()    # provides: payment (SnippePayment)
 payment_voided = Signal()     # provides: payment (SnippePayment)
 
 # Payout signals

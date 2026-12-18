@@ -71,6 +71,69 @@ def test_webhook_marks_payment_completed(mock_setting, client):
     assert received["payment"].reference == payment.reference
 
 
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_duplicate_and_stale_payment_webhooks_do_not_repeat_or_regress(mock_setting, client):
+    payment = _make_payment(reference="WH-IDEMPOTENT")
+    received = []
+
+    def _receiver(sender, payment, **kwargs):
+        received.append(payment.status)
+
+    signals.payment_completed.connect(_receiver)
+    try:
+        first = _post(client, {"event": "payment.completed", "reference": payment.reference})
+        duplicate = _post(client, {"event": "payment.completed", "reference": payment.reference})
+        stale = _post(client, {"event": "payment.failed", "reference": payment.reference})
+    finally:
+        signals.payment_completed.disconnect(_receiver)
+
+    assert [first.status_code, duplicate.status_code, stale.status_code] == [200, 200, 200]
+    payment.refresh_from_db()
+    assert payment.status == SnippePayment.Status.COMPLETED
+    assert received == [SnippePayment.Status.COMPLETED]
+
+
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_payment_expired_webhook_sets_expired_status_once(mock_setting, client):
+    payment = _make_payment(reference="WH-EXPIRED")
+    received = []
+
+    def _receiver(sender, payment, **kwargs):
+        received.append(payment.status)
+
+    signals.payment_expired.connect(_receiver)
+    try:
+        _post(client, {"event": "payment.expired", "reference": payment.reference})
+        _post(client, {"event": "payment.expired", "reference": payment.reference})
+    finally:
+        signals.payment_expired.disconnect(_receiver)
+
+    payment.refresh_from_db()
+    assert payment.status == SnippePayment.Status.EXPIRED
+    assert received == [SnippePayment.Status.EXPIRED]
+
+
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_payment_signal_failure_rolls_back_transition_for_provider_retry(mock_setting, client):
+    payment = _make_payment(reference="WH-SIGNAL-ROLLBACK")
+
+    def _failing_receiver(sender, payment, **kwargs):
+        raise RuntimeError("downstream receiver unavailable")
+
+    signals.payment_completed.connect(_failing_receiver)
+    try:
+        with pytest.raises(RuntimeError, match="downstream receiver unavailable"):
+            _post(client, {"event": "payment.completed", "reference": payment.reference})
+    finally:
+        signals.payment_completed.disconnect(_failing_receiver)
+
+    payment.refresh_from_db()
+    assert payment.status == SnippePayment.Status.PENDING
+
+
 @patch("django_snippe.views.get_setting", return_value="whsec_test")
 def test_webhook_marks_payment_failed(mock_setting, client):
     payment = _make_payment(reference="WH-FAIL")
@@ -95,6 +158,37 @@ def test_webhook_marks_payout_completed(mock_setting, client):
     assert response.status_code == 200
     payout.refresh_from_db()
     assert payout.status == SnippePayout.Status.COMPLETED
+
+
+@pytest.mark.django_db(transaction=True)
+@patch("django_snippe.views.get_setting", return_value="whsec_test")
+def test_duplicate_payout_completion_sets_timestamp_and_emits_once(mock_setting, client):
+    payout = SnippePayout.objects.create(
+        reference="PO-WH-IDEMPOTENT",
+        channel=SnippePayout.Channel.MOBILE,
+        amount=1000,
+        currency="TZS",
+        recipient_name="Jane Doe",
+        recipient_phone="0712345678",
+        status=SnippePayout.Status.PENDING,
+    )
+    received = []
+
+    def _receiver(sender, payout, **kwargs):
+        received.append(payout.reference)
+
+    signals.payout_completed.connect(_receiver)
+    try:
+        _post(client, {"event": "payout.completed", "reference": payout.reference})
+        _post(client, {"event": "payout.completed", "reference": payout.reference})
+        _post(client, {"event": "payout.failed", "reference": payout.reference})
+    finally:
+        signals.payout_completed.disconnect(_receiver)
+
+    payout.refresh_from_db()
+    assert payout.status == SnippePayout.Status.COMPLETED
+    assert payout.completed_at is not None
+    assert received == [payout.reference]
 
 
 @patch("django_snippe.views.get_setting", return_value="whsec_test")
